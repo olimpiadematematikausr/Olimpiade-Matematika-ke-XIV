@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="id" class="scroll-smooth">
 <head>
 <meta charset="UTF-8">
@@ -466,19 +466,22 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') document.querySelectorAll('.modal.flex').forEach(m => showModal(m, false));
 });
 
-/* ---------- Data pendaftar + Admin ---------- */
+/* ---------- Data pendaftar + Admin (tersinkron lewat Firebase Realtime Database) ---------- */
+// ISI dengan alamat database Anda, contoh: 'https://nama-proyek-default-rtdb.asia-southeast1.firebasedatabase.app'
+const DB_URL = 'https://olimpiade-mtkxiv-default-rtdb.asia-southeast1.firebasedatabase.app/';
+
 const KEY = 'om14_pendaftar';
 const CABANG = ['olim', 'peraga', 'rank'];
 const DEFAULT = { olim: 68, peraga: 34, rank: 40, updated: '5 Desember 2026' };
+const valid = d => d && CABANG.every(k => Number.isInteger(d[k]) && d[k] >= 0) && typeof d.updated === 'string';
+const dbUrl = DB_URL.replace(/\/+$/, '');
 
-function loadData() {
-  try {
-    const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && CABANG.every(k => Number.isInteger(d[k]) && d[k] >= 0)) return d;
-  } catch (e) {}
+function loadLocal() {
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (valid(d)) return d; } catch (e) {}
   return { ...DEFAULT };
 }
-let data = loadData();
+let data = loadLocal();
+let adminKey = null;
 
 function render() {
   const total = CABANG.reduce((s, k) => s + data[k], 0);
@@ -489,35 +492,77 @@ function render() {
     $('n-' + k).textContent = data[k];
     $('p-' + k).textContent = pct + '%';
     $('b-' + k).style.width = pct + '%';
-    $('i-' + k).value = data[k];
+    if (!adminKey) $('i-' + k).value = data[k];
   });
 }
 render();
 
-// Sinkron antar-tab pada browser yang sama
-window.addEventListener('storage', e => { if (e.key === KEY) { data = loadData(); render(); } });
+async function fetchRemote() {
+  if (!dbUrl) return;
+  try {
+    const r = await fetch(dbUrl + '/pendaftar.json', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (valid(d)) { data = d; render(); }
+  } catch (e) { /* offline: tetap tampilkan data terakhir */ }
+}
+fetchRemote();
+setInterval(fetchRemote, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchRemote(); });
+
+// Tulis ke database; kunci admin dikirim dan dicek oleh aturan database (bukan oleh halaman)
+async function writeRemote(next, key) {
+  const r = await fetch(dbUrl + '/.json', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pendaftar: next, kunci: key })
+  });
+  return r.ok;
+}
 
 function setLoggedIn(yes) {
+  if (!yes) adminKey = null;
   $('loginForm').classList.toggle('hidden', yes);
   $('dataForm').classList.toggle('hidden', !yes);
   $('password').value = '';
   $('loginError').classList.add('hidden');
   $('saveMsg').textContent = '';
+  render();
 }
-$('loginForm').addEventListener('submit', e => {
+
+$('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
-  if ($('password').value === 'adminom14') setLoggedIn(true);
-  else $('loginError').classList.remove('hidden');
+  const pw = $('password').value, err = $('loginError');
+  err.classList.add('hidden');
+  if (!dbUrl) {                       // mode lokal (database belum diisi)
+    if (pw === 'adminom14') { adminKey = pw; setLoggedIn(true); } else { err.textContent = 'Password salah.'; err.classList.remove('hidden'); }
+    return;
+  }
+  try {                               // verifikasi password dengan menulis ulang data saat ini
+    const ok = await writeRemote(data, pw);
+    if (ok) { adminKey = pw; setLoggedIn(true); }
+    else { err.textContent = 'Password salah.'; err.classList.remove('hidden'); }
+  } catch (x) { err.textContent = 'Tidak dapat terhubung ke database. Periksa koneksi internet.'; err.classList.remove('hidden'); }
 });
 $('logout').addEventListener('click', () => setLoggedIn(false));
-$('dataForm').addEventListener('submit', e => {
+
+$('dataForm').addEventListener('submit', async e => {
   e.preventDefault();
-  CABANG.forEach(k => data[k] = Math.max(0, parseInt($('i-' + k).value, 10) || 0));
-  data.updated = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
-  let saved = true;
-  try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (err) { saved = false; }
-  render();
-  $('saveMsg').textContent = saved ? 'Tersimpan di browser ini.' : 'Tampilan diperbarui, tetapi gagal disimpan.';
+  const next = { updated: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) };
+  CABANG.forEach(k => next[k] = Math.max(0, parseInt($('i-' + k).value, 10) || 0));
+  const msg = $('saveMsg');
+  msg.className = 'text-sm text-emerald-300';
+  if (!dbUrl) {
+    data = next;
+    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (x) {}
+    render(); msg.textContent = 'Tersimpan di browser ini saja (database belum dikonfigurasi).';
+    return;
+  }
+  msg.textContent = 'Menyimpan...';
+  try {
+    if (await writeRemote(next, adminKey)) { data = next; render(); msg.textContent = 'Tersimpan. Angka kini terlihat di semua perangkat.'; }
+    else { msg.className = 'text-sm text-red-300'; msg.textContent = 'Gagal menyimpan. Periksa aturan database atau login ulang.'; }
+  } catch (x) { msg.className = 'text-sm text-red-300'; msg.textContent = 'Gagal terhubung ke database.'; }
 });
 
 /* ---------- Maskot Matara (tertanam, latar sudah transparan) ---------- */
